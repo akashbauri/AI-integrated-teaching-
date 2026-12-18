@@ -1,40 +1,76 @@
-import os
-import requests
-import streamlit as st
-from dotenv import load_dotenv
-from groq import Groq, APIError
-from io import BytesIO
-import re
-from xml.sax.saxutils import escape
-from docx import Document
-from pypdf import PdfReader
-from reportlab.platypus import SimpleDocTemplate, Paragraph
-from reportlab.lib.styles import getSampleStyleSheet
-
-def split_text(text, size=1000, overlap=150):
-    if not 0 <= overlap < size:
-        raise ValueError("Invalid overlap")
-    text = " ".join(text.split())
-    start = 0
-    while start < len(text):
-        end = min(len(text), start + size)
-        if end < len(text):
-            cut = text.rfind(" ", start + max(size // 2, overlap + 1), end)
-            if cut > start:
-                end = cut
-        yield text[start:end]
-        if end == len(text):
-            break
-        start = end - overlap
-
 def read_file(name, data):
-    if len(data) > 15*1024**2:
+
+    if len(data) > 15 * 1024 * 1024:
         raise ValueError("File exceeds 15 MB.")
+
+    pages = []
+
     try:
+        # PDF file processing
         if name.lower().endswith(".pdf"):
+
             pdf = PdfReader(BytesIO(data))
-            pages = [p.extract_text() or "" for p in pdf.pages]
+
+            for page in pdf.pages:
+                text = page.extract_text() or ""
+                pages.append(text)
+
+        # Word document processing
         elif name.lower().endswith(".docx"):
+
             doc = Document(BytesIO(data))
-            pages = ["\n".join([p.text for p in doc.paragraphs] +
-                     [c.text for t in doc.tables for r in t.rows for c in r.cells])]
+            lines = []
+
+            # Extract paragraphs
+            for paragraph in doc.paragraphs:
+                lines.append(paragraph.text)
+
+            # Extract tables
+            for table in doc.tables:
+                for row in table.rows:
+                    for cell in row.cells:
+                        lines.append(cell.text)
+
+            pages = ["\n".join(lines)]
+
+        # Text file processing
+        elif name.lower().endswith(".txt"):
+
+            pages = [data.decode("utf-8-sig")]
+
+        else:
+            raise ValueError("Unsupported file format.")
+
+    except Exception as exc:
+
+        raise ValueError(
+            "Unable to read document. Please upload "
+            "a valid PDF, DOCX or TXT file."
+        ) from exc
+
+    # Calculate total word count
+    count = sum(len(page.split()) for page in pages)
+
+    if count == 0:
+        raise ValueError(
+            "No readable text found. "
+            "Scanned PDFs require OCR."
+        )
+
+    # Validate document length
+    if sum(len(page) for page in pages) > 2000000:
+        raise ValueError(
+            "Document is too large. "
+            "Please upload a smaller chapter."
+        )
+
+    # Create document chunks
+    chunks = []
+
+    for page_number, page_text in enumerate(pages, 1):
+
+        for part in split_text(page_text):
+
+            chunks.append((page_number, part))
+
+    return count, chunks
